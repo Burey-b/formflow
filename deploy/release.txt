@@ -1,0 +1,7 @@
+deployed_at=
+commit_sha=
+image_tag=
+frontend_image=
+backend_image=
+deployed_by=
+workflow_run=
