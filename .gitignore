@@ -33,3 +33,5 @@ Thumbs.db
 
 # Generated local reference PDF
 README.pdf
+# Flask local sqlite instance
+backend/instance/
