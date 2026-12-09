@@ -484,8 +484,8 @@ check `http://<vm-public-ip>/api/health` from the public internet.
 **CI alternative:** re-run an older successful workflow run. It rebuilds that commit
 and deploys `sha-<that-commit>` through the normal path.
 
-A real rollback drill was executed on 2026-12-09 (`sha-317103f` → `sha-546e81b` →
-`sha-317103f`); the captured output is in
+A real rollback drill was executed on 2026-12-09 (`sha-9d61853` → `sha-317103f` →
+`sha-9d61853`, including image-ID comparison); the captured output is in
 [`docs/evidence/rollback-drill.txt`](docs/evidence/rollback-drill.txt).
 
 ---
@@ -606,9 +606,13 @@ Quick triage order:
 
 | Evidence | Location |
 |---|---|
-| Successful CI/CD run (tests → build → deploy → public health) | [GitHub Actions](https://github.com/Burey-b/formflow/actions) |
+| Successful CI/CD run (tests → build → deploy → public health) | [GitHub Actions run 48308405625](https://github.com/Burey-b/formflow/actions/runs/48308405625) |
+| CI job/step summary | [`docs/evidence/ci-run.txt`](docs/evidence/ci-run.txt) |
 | Immutable image tags | [backend](https://hub.docker.com/r/burey8/formflow-backend/tags) · [frontend](https://hub.docker.com/r/burey8/formflow-frontend/tags) |
-| Running containers and deployed tags | `docker compose -f docker-compose.prod.yml ps` on the VM |
+| Registry tag snapshot | [`docs/evidence/dockerhub-tags.txt`](docs/evidence/dockerhub-tags.txt) |
+| Running containers, ports, release record | [`docs/evidence/deployed-state.txt`](docs/evidence/deployed-state.txt) |
+| Public health + root page | [`docs/evidence/public-health.txt`](docs/evidence/public-health.txt) |
+| Production end-to-end smoke test | [`docs/evidence/production-smoke.txt`](docs/evidence/production-smoke.txt) |
 | Release record written by CI | `~/formflow/release.txt` on the VM (snapshot in `deploy/release.txt`) |
 | Tested rollback output | [`docs/evidence/rollback-drill.txt`](docs/evidence/rollback-drill.txt) |
 | Incident log with root causes and prevention | [`docs/incident-report.md`](docs/incident-report.md) |

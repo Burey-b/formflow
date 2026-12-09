@@ -1,0 +1,13 @@
+production smoke test: http://172.171.240.102 at 2026-12-09T13:11:20Z
+health: 200 {'database': 'connected', 'service': 'formflow-backend', 'status': 'ok'}
+register: 201
+create form: 201
+publish: 200
+public form: 200 fields= 2
+submit: 201 submission received
+reject missing required: 400
+owner sees submissions: 200 count= 1
+lock schema after submissions: 409
+cleanup form: 200
+frontend root: 200 content-type: text/html
+RESULT: all production checks passed
