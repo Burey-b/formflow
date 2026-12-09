@@ -1,6 +1,6 @@
 from flask import Blueprint, request, jsonify
 from app.extensions import db
-from app.models import Form, FormField
+from app.models import Form, FormField, Submission
 from app.utils.auth import login_required
 
 bp = Blueprint("forms", __name__, url_prefix="/api/forms")
@@ -78,6 +78,13 @@ def update_form(form_id):
         form.is_published = bool(data["is_published"])
 
     if "fields" in data:
+        # Field ids are referenced by submission_answers. Replacing the field
+        # list after answers exist would orphan or delete those answers, and
+        # PostgreSQL enforces the foreign key (SQLite does not by default).
+        # Title/description/publish stay editable; only the schema is locked.
+        has_submissions = db.session.query(Submission.id).filter_by(form_id=form.id).first() is not None
+        if has_submissions:
+            return jsonify({"error": "cannot change fields after the form has submissions"}), 409
         FormField.query.filter_by(form_id=form.id).delete()
         for i, field in enumerate(data.get("fields", [])):
             label = (field.get("label") or "").strip()

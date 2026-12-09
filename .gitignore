@@ -23,6 +23,9 @@ pnpm-debug.log*
 
 # Local data and logs
 *.log
+*.db
+*.sqlite
+*.sqlite3
 data/
 
 # Editors and operating system files

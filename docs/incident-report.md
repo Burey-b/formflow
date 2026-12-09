@@ -17,6 +17,7 @@
 | 6 | GitHub Actions deploy: `dial tcp ...:22: i/o timeout` | Critical | Resolved |
 | 7 | `SECRET_KEY` silently truncated by Compose (`$` interpolation) | Medium | Resolved |
 | 8 | `permission denied ... /var/run/docker.sock` on the VM | Medium | Resolved |
+| 9 | Docker Hub secrets missing → CI login failure | Critical | Resolved |
 
 ---
 
@@ -198,6 +199,55 @@ permission denied while trying to connect to the Docker API at unix:///var/run/d
 
 ---
 
+## Incident 9 — Docker Hub secrets missing from the repository
+
+**Date:** 2026-12-09
+**Symptom:** The workflow failed in the build job before any image was built:
+
+```text
+JOB: Build and push images | failure
+   - 4 Log in to Docker Hub -> failure
+   - 5 Build and push backend -> skipped
+JOB: Deploy to VM | skipped
+```
+
+**Evidence:** Listing the repository secrets with the GitHub API returned only the
+VM secrets:
+
+```text
+repo secrets: ['VM_HOST', 'VM_SSH_KEY', 'VM_USER']
+```
+
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` were absent. An earlier run on 2026-12-07
+had completed the build-and-push job successfully, so the secrets had existed and
+were removed during a later cleanup.
+
+**Root cause:** The two Docker Hub secrets were missing from **repository** scope.
+The build job does not declare an `environment:`, so secrets stored only in the
+`production` environment would also be invisible to it.
+
+**Resolution:** Re-created both as repository secrets, then pushed a change that
+triggered the pipeline. Run
+[48306599913](https://github.com/Burey-b/formflow/actions/runs/48306599913) passed
+tests, build/push, SSH deploy, and the public health check.
+
+**Prevention:** Keep a written secret inventory; store CI credentials at repository
+scope unless a job explicitly uses an environment; run `workflow_dispatch` after any
+secrets cleanup and confirm all jobs are green.
+
+---
+
+## Code defects found and fixed during hardening
+
+| Defect | Impact | Fix |
+|---|---|---|
+| `PUT /api/forms/<id>` deleted `form_fields` rows even when `submission_answers` referenced them | SQLite ignored it, but PostgreSQL raised a foreign-key violation → HTTP 500; old answers would also lose their labels | The API now returns **409** when fields are changed after submissions exist. Title/description/publish remain editable. Covered by `backend/tests/test_smoke.py` |
+| Workflow-level `IMAGE_TAG` used the full 40-char SHA while the steps wrote a 7-char tag | Two competing tag values; risk of pushing/deploying an unexpected reference | Removed the workflow-level value so the resolved short tag is the only source |
+| No automated test gate before deploy | A broken build could reach the VM | Added a pytest smoke test and a `test` job that `build-and-push` depends on |
+| `deploy/release.txt` had a typo (`burey8>`), and `deploy/.env.example` was easy to copy unchanged | Confusing release record / placeholder pulls | Fixed the typo; the README documents `docker compose config \| grep image` as a mandatory check |
+
+---
+
 ## Lessons learned
 
 1. **`i/o timeout` ≠ authentication failure.** Timeout means packets never arrived (NSG, wrong IP, VM off); `publickey` means SSH was reached but the key was rejected.
@@ -216,3 +266,7 @@ permission denied while trying to connect to the Docker API at unix:///var/run/d
 - [ ] Postgres credentials kept stable, or the volume recreated deliberately.
 - [ ] `docker ps` succeeds without `sudo` before deploying.
 - [ ] Health endpoint checked locally, then publicly.
+- [ ] `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` exist at **repository** scope.
+- [ ] `pytest -q` passes before the image is built.
+- [ ] `VM_HOST` matches the current public IP after any VM recreation.
+- [ ] A rollback to the previous tag has been exercised and recorded.

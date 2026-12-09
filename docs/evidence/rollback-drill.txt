@@ -1,0 +1,35 @@
+=== ROLLBACK DRILL 2026-12-09T12:58:34Z ===
+starting tag: IMAGE_TAG=sha-317103f
+--- STEP 1: roll back to sha-546e81b (previous release) ---
+ Image burey8/formflow-frontend:sha-546e81b Pulling 
+ Image burey8/formflow-backend:sha-546e81b Pulled 
+ Image burey8/formflow-frontend:sha-546e81b Pulled 
+ Image postgres:16-alpine Pulled 
+ Container formflow-backend-1 Starting 
+ Container formflow-backend-1 Started 
+ Container formflow-backend-1 Waiting 
+ Container formflow-backend-1 Healthy 
+ Container formflow-frontend-1 Starting 
+ Container formflow-frontend-1 Started 
+health: {"database":"connected","service":"formflow-backend","status":"ok"}
+backend | burey8/formflow-backend:sha-546e81b | Up 11 seconds (healthy)
+db | postgres:16-alpine | Up 16 minutes (healthy)
+frontend | burey8/formflow-frontend:sha-546e81b | Up Less than a second
+rollback verified: 2026-12-09T12:58:49Z
+--- STEP 2: roll forward to sha-317103f (current release) ---
+ Image burey8/formflow-frontend:sha-317103f Pulling 
+ Image burey8/formflow-backend:sha-317103f Pulled 
+ Image postgres:16-alpine Pulled 
+ Image burey8/formflow-frontend:sha-317103f Pulled 
+ Container formflow-backend-1 Starting 
+ Container formflow-backend-1 Started 
+ Container formflow-backend-1 Waiting 
+ Container formflow-backend-1 Healthy 
+ Container formflow-frontend-1 Starting 
+ Container formflow-frontend-1 Started 
+health: {"database":"connected","service":"formflow-backend","status":"ok"}
+backend | burey8/formflow-backend:sha-317103f | Up 13 seconds (healthy)
+db | postgres:16-alpine | Up 16 minutes (healthy)
+frontend | burey8/formflow-frontend:sha-317103f | Up 2 seconds
+roll-forward verified: 2026-12-09T12:59:05Z
+final tag: IMAGE_TAG=sha-317103f
