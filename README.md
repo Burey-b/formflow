@@ -1,39 +1,268 @@
-# FormFlow
+# FormFlow — Dockerized 3-Tier App with Full CI/CD
 
-FormFlow is a three-tier form builder: a React single-page app, a Flask JSON API,
-and PostgreSQL. It is containerized with Docker Compose, shipped through Docker Hub
-with immutable commit tags, and deployed to an Azure Ubuntu VM by GitHub Actions
-over SSH.
+Capstone submission for the **Cloud & DevOps Bootcamp — Dockerized 3-Tier App with Full CI/CD**
+(compulsory group project).
 
-**Live URL:** `http://<vm-public-ip>/` (Azure portal → VM → Public IP, `az vm show -d ... --query publicIps`, or `curl -s https://ifconfig.me` from the VM)
-**Health check:** `http://<vm-public-ip>/api/health`
-**Public form example:** `http://<vm-public-ip>/f/<slug>`
-**CI/CD:** [Build, Push, and Deploy](https://github.com/Burey-b/formflow/actions)
-**Images:** [formflow-backend](https://hub.docker.com/r/burey8/formflow-backend/tags) · [formflow-frontend](https://hub.docker.com/r/burey8/formflow-frontend/tags)
+FormFlow is a form builder SaaS: users create forms, publish them, and collect responses
+through a public link. The app is split into three tiers, containerized with Docker,
+shipped through Docker Hub with immutable commit tags, and deployed to an Azure Ubuntu VM
+by GitHub Actions over SSH.
 
----
+| | |
+|---|---|
+| **Live application** | <http://172.171.240.102/> (port 80 only) |
+| **Health endpoint** | <http://172.171.240.102/api/health> |
+| **Public form example** | `http://172.171.240.102/f/<slug>` |
+| **Repository** | <https://github.com/Burey-b/formflow> |
+| **CI/CD** | [Build, Push, and Deploy](https://github.com/Burey-b/formflow/actions) — last green deploy: [run 48308405625](https://github.com/Burey-b/formflow/actions/runs/48308405625) |
+| **Images** | [formflow-backend](https://hub.docker.com/r/burey8/formflow-backend/tags) · [formflow-frontend](https://hub.docker.com/r/burey8/formflow-frontend/tags) |
+| **Live version** | `sha-9d61853` (see `deploy/release.txt` and `~/formflow/release.txt` on the VM) |
 
-## Contents
-
-1. [Architecture](#1-architecture)
-2. [Repository layout](#2-repository-layout)
-3. [Prerequisites](#3-prerequisites)
-4. [Run locally with Docker](#4-run-locally-with-docker)
-5. [Run locally without Docker (optional)](#5-run-locally-without-docker-optional)
-6. [How the pipeline works](#6-how-the-pipeline-works)
-7. [Rebuild from zero](#7-rebuild-from-zero)
-8. [Rollback](#8-rollback)
-9. [Teardown and rebuild checklist](#9-teardown-and-rebuild-checklist)
-10. [Operations](#10-operations)
-11. [Troubleshooting](#11-troubleshooting)
-12. [Security notes](#12-security-notes)
-13. [Evidence](#13-evidence)
-14. [API reference](#14-api-reference)
-15. [Stack](#15-stack)
+> The VM is deleted after grading to stop Azure billing. The repository, Docker Hub
+> images, and pipeline survive; **[DEPLOYMENT.md](DEPLOYMENT.md) §7** rebuilds the whole
+> environment from zero in about 15 minutes.
 
 ---
 
-## 1. Architecture
+## Deliverables checklist
+
+The brief requires four specific deliverables. Each is listed below with where it lives
+and how it can be verified.
+
+| # | Deliverable (from the brief) | Where | Status |
+|---|---|---|---|
+| 1 | **Dockerfiles, `docker-compose.yml`, GitHub Actions workflow** | [`backend/Dockerfile`](backend/Dockerfile), [`frontend/Dockerfile`](frontend/Dockerfile), [`docker-compose.yml`](docker-compose.yml), [`deploy/docker-compose.prod.yml`](deploy/docker-compose.prod.yml), [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) | ✅ Complete |
+| 2 | **Completed worksheet** — tier boundaries, tagging strategy, secrets plan | [`docs/phase0-design-worksheet.md`](docs/phase0-design-worksheet.md) | ✅ Complete (divergences noted) |
+| 3 | **Screenshots/logs of a successful deploy and of a completed rollback** | [Screenshots](#3-screenshots--logs) · [`docs/evidence/`](docs/evidence/) | ✅ Complete |
+| 4 | **Incident report** — 5-part format | [`docs/incident-report.md`](docs/incident-report.md) | ✅ Complete |
+
+Supporting documentation:
+
+- [`DEPLOYMENT.md`](DEPLOYMENT.md) — full rebuild manual, operations, troubleshooting, teardown.
+- [`docs/evidence/`](docs/evidence/) — CI, registry, deployed-state, health, smoke-test, and rollback logs.
+
+---
+
+## 1. Dockerfiles, Compose files, and pipeline
+
+### 1.1 Images
+
+| Image | Dockerfile | Base | Notes |
+|---|---|---|---|
+| `burey8/formflow-frontend` | [`frontend/Dockerfile`](frontend/Dockerfile) | `node:20-alpine` → `nginx:1.27-alpine` | Multi-stage: Vite build, then Nginx serves the SPA and proxies `/api/` |
+| `burey8/formflow-backend` | [`backend/Dockerfile`](backend/Dockerfile) | `python:3.12-slim` | gunicorn, non-root `appuser`, DB wait on startup |
+| `postgres:16-alpine` | — | official | Stateful tier, named volume `postgres_data` |
+
+### 1.2 Compose
+
+| File | Purpose |
+|---|---|
+| [`docker-compose.yml`](docker-compose.yml) | Local development stack: builds images from source, publishes only `80:80` |
+| [`deploy/docker-compose.prod.yml`](deploy/docker-compose.prod.yml) | Production stack on the VM: pull-only pinned images, no `build:` |
+
+Separation of duties enforced by the compose files:
+
+- Only the frontend publishes a host port (`80:80`). **Ports 5000 and 5432 are never published.**
+- `backend` and `db` communicate only on the private Compose network.
+- The frontend Nginx config ([`frontend/nginx.conf`](frontend/nginx.conf)) serves the SPA
+  with history fallback and reverse-proxies `/api/` to `backend:5000`.
+
+### 1.3 Pipeline
+
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs on every push to
+`main` (docs-only changes such as `docs/**`, `**/*.md`, and `deploy/release.txt` are
+ignored) and can be started manually with `workflow_dispatch`.
+
+```
+test ──► build-and-push ──► deploy ──► verify public health
+ │            │                │
+ │            │                └─ SSH: write IMAGE_TAG, pull, up -d, prune, curl localhost/api/health
+ │            └─ docker/build-push-action for backend + frontend, tag sha-<7-char commit>
+ └─ pytest smoke test against SQLite (gate: build cannot start if tests fail)
+```
+
+| Job | What it does | Gate |
+|---|---|---|
+| **test** | Installs `backend/requirements.txt`, runs `pytest -q` | Must pass before build |
+| **build-and-push** | Logs in to Docker Hub; pushes `sha-<commit>` tags for both images | Must push both images |
+| **deploy** | SSH to the VM, updates `~/formflow/.env`, pulls the pinned tag, recreates the stack, prunes old images, writes `release.txt`, curls local health | Must return HTTP 200 |
+| **verify** | Curls `http://$VM_HOST/api/health` from the GitHub runner | Proves public reachability |
+
+The VM **never builds images**. It only pulls immutable `sha-<commit>` tags, which is what
+makes a rollback a one-line change instead of a rebuild.
+
+**Last verified run:** [48308405625](https://github.com/Burey-b/formflow/actions/runs/48308405625)
+— all jobs green; step-by-step log in [`docs/evidence/ci-run.txt`](docs/evidence/ci-run.txt).
+
+---
+
+## 2. Completed Phase 0 worksheet
+
+Full document: [`docs/phase0-design-worksheet.md`](docs/phase0-design-worksheet.md).
+
+### 2.1 Tier boundaries
+
+| Tier | Contains | Public? | Why separate |
+|---|---|---|---|
+| **Frontend** | Nginx + compiled React (Vite) build; reverse-proxies `/api/*` | Yes, port 80 | Only public entry point; holds no DB credentials; releasable independently |
+| **Backend** | Flask API under gunicorn; auth, validation, business rules, DB access | No, 5000 internal | Stateless application layer; sole holder of DB credentials |
+| **Database** | PostgreSQL 16 + named volume | No, 5432 internal | Stateful; needs a volume and backups; independent lifecycle |
+
+The browser never talks to the backend or the database directly.
+
+### 2.2 Versioning and tagging strategy
+
+- Every image is tagged with the short Git commit: `burey8/formflow-{frontend,backend}:sha-<7-char-commit>`.
+- **`latest` is never pushed and never deployed.** Tags are immutable and never reused.
+- The live version is recorded in `~/formflow/release.txt` on the VM and snapshotted to
+  [`deploy/release.txt`](deploy/release.txt): image tags, full commit SHA, timestamp,
+  workflow run URL, and who deployed.
+- "What is running right now" is answerable three ways: `release.txt`,
+  `docker compose ps`, and the running image IDs.
+
+Example release record:
+
+```text
+deployed_at=2026-12-09T13:06:22Z
+commit_sha=9d6185338818d665385081da262396bb80e6e8f8
+image_tag=sha-9d61853
+frontend_image=burey8/formflow-frontend:sha-9d61853
+backend_image=burey8/formflow-backend:sha-9d61853
+deployed_by=github-actions
+workflow_run=https://github.com/Burey-b/formflow/actions/runs/48308405625
+```
+
+### 2.3 Secrets plan
+
+| Secret | Lives in | Committed? |
+|---|---|---|
+| `POSTGRES_PASSWORD` | local `.env`, VM `~/formflow/.env` | ❌ |
+| `SECRET_KEY` | local `.env`, VM `~/formflow/.env` | ❌ |
+| `DOCKERHUB_TOKEN` | GitHub Actions **repository** secret | ❌ |
+| `VM_SSH_KEY` | GitHub Actions **repository** secret | ❌ |
+| `VM_HOST`, `VM_USER` | GitHub Actions **repository** secrets | ❌ |
+| `DOCKERHUB_USERNAME` | GitHub Actions **repository** secret | ❌ |
+| Placeholders | [`.env.example`](.env.example), [`deploy/.env.example`](deploy/.env.example) | ✅ (placeholders only) |
+
+No secret is hardcoded in a Dockerfile, Compose file, image, or committed to Git.
+`.env` is gitignored; the CI log never prints secret values.
+
+### 2.4 Build divergences from the worksheet
+
+The brief asks for a one-line note wherever the build differs from the design. Two
+divergences, both deliberate:
+
+1. **SSH source is `Internet`, not the administrator's IP.** GitHub-hosted runners have
+   changing IP addresses, so a fixed admin-IP rule makes CI deploys impossible. Key-only
+   authentication is enforced and the VM is destroyed after grading. See Incident 6 in the
+   incident report and [Security notes](#security-notes) below.
+2. **`/api/health` reports `status`, `service`, and `database`, but not a version string.**
+   The exact deployed version is exposed via `release.txt` and the container image tags
+   instead. This is sufficient to answer the client's "what version is running" requirement
+   without baking build metadata into the app image.
+
+---
+
+## 3. Screenshots / logs
+
+All screenshots live in [`docs/screenshots/`](docs/screenshots/). Logs live in
+[`docs/evidence/`](docs/evidence/).
+
+### 3.1 Successful deployment
+
+**Pipeline — tests, build, push, deploy, public health all green**
+
+![Successful GitHub Actions run](docs/screenshots/pre-succ-cicd.png)
+
+![GitHub Actions jobs green](docs/screenshots/pre-succ-gitaction.png)
+
+**Docker Hub — immutable `sha-*` tags (no `latest`)**
+
+![Docker Hub tags](docs/screenshots/per-push-dochub.png)
+
+**VM — pull the pinned tag, start the stack, verify containers**
+
+![docker compose pull](docs/screenshots/per-docker-compose-pull.png)
+
+![docker compose up -d](docs/screenshots/per-vm-docker-compose-up-d.png)
+
+![docker compose ps](docs/screenshots/per-dock-com-ps.png)
+
+**Network — NSG rules, public IP, port 80 only**
+
+![NSG rules for 80 and 22](docs/screenshots/pre-nsg.png)
+
+![VM public IP](docs/screenshots/per-pubip.png)
+
+**The running application**
+
+![Public health endpoint](docs/screenshots/per-web-health.png)
+
+![FormFlow frontend](docs/screenshots/per-frontend.png)
+
+**Local verification before deploying**
+
+![Local compose stack test](docs/screenshots/per-local-tes.png)
+
+**Repository and secrets setup**
+
+![Repository layout](docs/screenshots/per-doc-repo.png)
+
+![Five repository secrets](docs/screenshots/per-github-5secret.png)
+
+### 3.2 Completed rollback
+
+The rollback was performed on the live VM and screenshotted while rolled back, then
+rolled forward again.
+
+| Step | Screenshot |
+|---|---|
+| Before / during the rollback to `sha-317103f` | [`per-rollback.png`](docs/screenshots/per-rollback.png) |
+| Full drill output with image IDs and timestamps | [`per-rollbackdrill.png`](docs/screenshots/per-rollbackdrill.png) |
+| Production restored to `sha-9d61853` | [`per-rollresotred.png`](docs/screenshots/per-rollresotred.png) |
+
+Machine-readable transcript: [`docs/evidence/rollback-drill.txt`](docs/evidence/rollback-drill.txt).
+It records the tag before, the pull/recreate, health checks, the new image IDs, and the
+roll-forward — `sha-9d61853 → sha-317103f → sha-9d61853`.
+
+### 3.3 Log evidence
+
+| File | Contents |
+|---|---|
+| [`docs/evidence/ci-run.txt`](docs/evidence/ci-run.txt) | Every job and step of the successful run, with conclusions |
+| [`docs/evidence/dockerhub-tags.txt`](docs/evidence/dockerhub-tags.txt) | Registry tags for both images |
+| [`docs/evidence/deployed-state.txt`](docs/evidence/deployed-state.txt) | `release.txt`, `compose ps`, health, listening ports |
+| [`docs/evidence/public-health.txt`](docs/evidence/public-health.txt) | Public `curl` of `/api/health` and `/` |
+| [`docs/evidence/production-smoke.txt`](docs/evidence/production-smoke.txt) | Live end-to-end API test (register → create → publish → submit → 400 → 409 → delete) |
+| [`docs/evidence/rollback-drill.txt`](docs/evidence/rollback-drill.txt) | Rollback transcript with image-ID comparison |
+
+---
+
+## 4. Incident report
+
+Full report: [`docs/incident-report.md`](docs/incident-report.md). Each incident follows
+the required structure: **symptom → investigation trail → root cause → fix with
+before/after proof → design reflection**.
+
+| # | Incident | Severity |
+|---|---|---|
+| 1 | Azure VM size unavailable in the chosen region | Low |
+| 2 | SSH key not found / `Permission denied (publickey)` | Medium |
+| 3 | `pull access denied for yourdockerhubusername` (placeholder `.env`) | Medium |
+| 4 | Docker Hub repositories created with zero tags | Medium |
+| 5 | Backend crash-loop after changing `POSTGRES_USER` on an existing volume | High |
+| 6 | GitHub Actions deploy times out on port 22 (NSG restricted to admin IP) | High |
+| 7 | `SECRET_KEY` silently truncated by Compose `$` interpolation | Medium |
+| 8 | `permission denied ... /var/run/docker.sock` on the VM | Medium |
+| 9 | Docker Hub secrets missing from the repository → CI login failure | Critical |
+
+The report also documents code defects found during hardening, including the PostgreSQL
+foreign-key failure when editing a form's fields after submissions existed — now guarded
+with an HTTP **409** and covered by `backend/tests/test_smoke.py`.
+
+---
+
+## Architecture
 
 ```
                     Internet
@@ -56,583 +285,123 @@ over SSH.
               └─────────────────┘
 ```
 
-| Tier | Runs | Owns data? | Port | Public? |
-|---|---|---|---|---|
-| Frontend | Nginx serving the Vite build; reverse-proxies `/api/*` | No | 80 | Yes |
-| Backend | Flask API under gunicorn; only holder of DB credentials | No | 5000 | No |
-| Database | PostgreSQL 16 + named volume | Yes | 5432 | No |
-
-Rules enforced by the compose files:
-
-- Only the frontend publishes a host port (`80:80`).
-- `backend` and `db` are reachable only on the Compose network.
-- The browser never talks to the backend or the database directly.
-- Production images are referenced by immutable `sha-<commit>` tags, never `latest`.
+| Tier | Technology | Port | Public |
+|---|---|---|---|
+| Frontend | React 19, Vite, Tailwind CSS 4, Nginx 1.27 | 80 | Yes |
+| Backend | Python 3.12, Flask 3.1, SQLAlchemy 2, gunicorn 27 | 5000 | No |
+| Database | PostgreSQL 16 + named Docker volume | 5432 | No |
 
 ---
 
-## 2. Repository layout
+## Rollback procedure (tested)
 
-```
-backend/
-  app/
-    __init__.py          app factory, /api/health, db.create_all()
-    config.py            DATABASE_URL normalization (sqlite fallback)
-    extensions.py        SQLAlchemy + Migrate
-    models/              User, Form, FormField, Submission, SubmissionAnswer
-    routes/              auth, forms, public, submissions
-    utils/auth.py        bearer-token auth helpers
-  tests/test_smoke.py    end-to-end API smoke test (runs in CI)
-  Dockerfile             python:3.12-slim, gunicorn, non-root user
-  requirements.txt
-frontend/
-  src/                   React pages + api.js helper
-  nginx.conf             SPA fallback + /api proxy to backend:5000
-  Dockerfile             multi-stage node build → nginx
-deploy/
-  docker-compose.prod.yml   VM stack (pull-only images)
-  .env.example              VM environment template
-  release.txt               last verified production release (VM copy is authoritative)
-docker-compose.yml       local stack (build + run)
-.env.example             local environment template
-.github/workflows/deploy.yml   test → build/push → SSH deploy → health checks
-docs/
-  phase0-design-worksheet.md
-  incident-report.md
-  evidence/rollback-drill.txt
-  screenshots/
-```
-
----
-
-## 3. Prerequisites
-
-| Tool | Version used | Notes |
-|---|---|---|
-| Docker Desktop / Engine | 29.x | includes Compose v2 (`docker compose`) |
-| Git | any recent | |
-| Node.js | 20+ | only for non-Docker frontend dev |
-| Python | 3.12 | only for non-Docker backend dev and tests |
-| Azure CLI | 2.9x | can be run in Cloud Shell instead of locally |
-| Docker Hub account | `burey8` | replace with your own username everywhere |
-| GitHub repository | `Burey-b/formflow` | replace with your fork |
-
-You also need an Azure subscription (the VM is paid while it exists) and a Docker
-Hub access token with **Read & Write** scope (Account settings → Security → New
-access token).
-
----
-
-## 4. Run locally with Docker
-
-```bash
-git clone https://github.com/Burey-b/formflow.git
-cd formflow
-cp .env.example .env
-```
-
-Edit `.env` and set:
-
-```dotenv
-SECRET_KEY=$(openssl rand -hex 32)          # no "$" characters
-POSTGRES_PASSWORD=<strong-password>
-DOCKERHUB_USERNAME=burey8
-IMAGE_TAG=sha-localdev
-```
-
-> **Do not put `$` in `SECRET_KEY`.** Compose interpolates `.env` values and will
-> silently truncate the key (this caused a real incident — see the incident report).
-
-Build and start:
-
-```bash
-docker compose up -d --build
-docker compose ps
-curl -s http://localhost/api/health
-```
-
-Expected health output:
-
-```json
-{"database":"connected","service":"formflow-backend","status":"ok"}
-```
-
-Open `http://localhost/`, register an account, create a form, publish it, and open
-the generated `/f/<slug>` link in a private window to submit a response.
-
-Useful commands:
-
-```bash
-docker compose logs -f backend      # follow backend logs
-docker compose down                 # stop (keeps the database volume)
-docker compose down -v              # stop and DELETE local database data
-```
-
-> Changing `POSTGRES_USER`/`POSTGRES_PASSWORD` after the volume exists does **not**
-> change the database role. Postgres reads them only on first initialization.
-> Either keep the credentials stable or recreate the volume with `down -v`.
-
----
-
-## 5. Run locally without Docker (optional)
-
-Backend (SQLite fallback, no PostgreSQL needed):
-
-```bash
-cd backend
-python -m venv .venv
-.venv/Scripts/activate            # Git Bash on Windows
-# source .venv/bin/activate       # macOS/Linux
-pip install -r requirements.txt
-mkdir -p instance
-export DATABASE_URL=sqlite:///instance/formflow.db
-export SECRET_KEY=dev-secret
-python run.py                     # http://localhost:5000
-```
-
-Frontend (Vite proxies `/api` to `localhost:5000`):
-
-```bash
-cd frontend
-npm ci
-npm run dev                       # http://localhost:5173
-```
-
-Run the backend test suite:
-
-```bash
-cd backend
-pytest -q
-```
-
----
-
-## 6. How the pipeline works
-
-Workflow: `.github/workflows/deploy.yml`, triggered by a push to `main` or manually
-(`workflow_dispatch`). Documentation-only changes (`docs/**`, `*.md`, and
-`deploy/release.txt`) are ignored so they do not redeploy production.
-
-```
-test ──► build-and-push ──► deploy
- │            │                │
- │            │                └─ SSH to VM, update IMAGE_TAG, pull, up -d, prune, curl localhost/api/health
- │            └─ docker/build-push-action for backend + frontend, tag sha-<7-char commit>
- └─ pytest smoke test against SQLite
-```
-
-1. **test** installs `backend/requirements.txt` and runs `pytest -q`.
-2. **build-and-push** logs in to Docker Hub and pushes:
-   - `burey8/formflow-backend:sha-<commit>`
-   - `burey8/formflow-frontend:sha-<commit>`
-3. **deploy** SSHes to the VM and runs, inside `~/formflow`:
-   ```bash
-   sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=sha-<commit>/" .env
-   cat > release.txt <<EOF ... EOF
-   docker compose -f docker-compose.prod.yml pull
-   docker compose -f docker-compose.prod.yml up -d
-   docker image prune -f
-   curl -f http://localhost/api/health
-   ```
-4. **Verify public health endpoint** curls `http://$VM_HOST/api/health` from the
-   GitHub runner, proving the app is reachable from the internet.
-
-The VM never builds images. It only pulls immutable tags.
-
----
-
-## 7. Rebuild from zero
-
-Use this section after deleting the VM (see [Teardown](#9-teardown-and-rebuild-checklist)).
-Everything here can be done from a laptop or Azure Cloud Shell.
-
-### 7.1 Push the code and images
-
-```bash
-git clone https://github.com/Burey-b/formflow.git
-cd formflow
-git log --oneline -1
-```
-
-Normally you let GitHub Actions build and push on the next push. To build manually:
-
-```bash
-SHA=$(git rev-parse --short=7 HEAD)
-docker login -u burey8
-docker build -t burey8/formflow-backend:sha-$SHA  ./backend
-docker build -t burey8/formflow-frontend:sha-$SHA ./frontend
-docker push burey8/formflow-backend:sha-$SHA
-docker push burey8/formflow-frontend:sha-$SHA
-```
-
-Verify the tags really exist before deploying:
-
-```bash
-curl -s "https://hub.docker.com/v2/repositories/burey8/formflow-backend/tags?page_size=5"
-curl -s "https://hub.docker.com/v2/repositories/burey8/formflow-frontend/tags?page_size=5"
-```
-
-### 7.2 Create the VM
-
-In Azure Cloud Shell (or with a logged-in `az`):
-
-```bash
-az group create --name rg-formflow --location <region>
-
-# Check availability first if a size fails with NotAvailableForSubscription
-az vm list-skus --location <region> --size Standard_B2s --output table
-
-az vm create \
-  --resource-group rg-formflow \
-  --name formflowvm \
-  --image Ubuntu2204 \
-  --size Standard_B2s \
-  --admin-username azureuser \
-  --generate-ssh-keys
-
-az vm show -d --resource-group rg-formflow --name formflowvm \
-  --query publicIps --output tsv
-```
-
-If `Standard_B2s` is unavailable, try `Standard_B2ats_v2`, `Standard_B1ms`, or a
-different region.
-
-Save the private key locally (Cloud Shell: `~/.ssh/id_rsa`; portal download:
-`formflowvm_key.pem`). On Windows use the Git Bash path and lock it down:
-
-```bash
-chmod 600 /c/Users/<you>/Downloads/formflowvm_key.pem
-ssh -i /c/Users/<you>/Downloads/formflowvm_key.pem azureuser@<vm-public-ip>
-```
-
-### 7.3 Open the ports
-
-```bash
-az vm open-port --resource-group rg-formflow --name formflowvm --port 80 --priority 1001
-az vm open-port --resource-group rg-formflow --name formflowvm --port 22 --priority 1002
-```
-
-Or edit the NSG in the portal. Find its name with:
-
-```bash
-az network nsg list --resource-group rg-formflow --output table
-```
-
-> Port 22 must be reachable from GitHub-hosted runners for CI deploys, so its source
-> is `Internet`. This is a deliberate trade-off and is discussed in
-> [Security notes](#12-security-notes). Port 80 is the only application port exposed;
-> 5000 and 5432 are never opened.
-
-### 7.4 Prepare the host
-
-```bash
-curl -fsSL https://get.docker.com | sudo sh
-sudo usermod -aG docker "$USER"
-newgrp docker            # or log out and back in
-docker version && docker compose version
-docker ps                # must work WITHOUT sudo
-```
-
-### 7.5 Create the deployment directory
-
-```bash
-mkdir -p ~/formflow
-git clone --depth 1 https://github.com/Burey-b/formflow.git /tmp/formflow-src
-cp /tmp/formflow-src/deploy/docker-compose.prod.yml ~/formflow/
-cd ~/formflow
-```
-
-Alternatively copy it from your laptop:
-
-```bash
-scp -i <key> deploy/docker-compose.prod.yml azureuser@<vm-public-ip>:~/formflow/
-```
-
-Create the environment file. Generate the two secrets first:
-
-```bash
-openssl rand -hex 32   # POSTGRES_PASSWORD
-openssl rand -hex 32   # SECRET_KEY
-```
-
-```bash
-cat > ~/formflow/.env <<'EOF'
-POSTGRES_USER=formflow
-POSTGRES_PASSWORD=<paste-password>
-POSTGRES_DB=formflow
-SECRET_KEY=<paste-secret>
-DOCKERHUB_USERNAME=burey8
-IMAGE_TAG=sha-<commit>
-EOF
-chmod 600 ~/formflow/.env
-```
-
-Verify Compose resolves real images (not placeholders):
-
-```bash
-cd ~/formflow
-docker compose -f docker-compose.prod.yml config | grep image
-```
-
-Expected:
-
-```
-image: burey8/formflow-backend:sha-<commit>
-image: burey8/formflow-frontend:sha-<commit>
-```
-
-Start the stack:
-
-```bash
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d
-docker compose -f docker-compose.prod.yml ps
-curl -s http://localhost/api/health
-```
-
-Confirm only 22 and 80 are listening:
-
-```bash
-sudo ss -tlnp | grep -E ':(22|80|5000|5432)\b'
-```
-
-### 7.6 Configure GitHub secrets
-
-Repository → **Settings → Secrets and variables → Actions → Repository secrets**.
-These must be **repository** secrets, not environment-only secrets, because the
-build job runs without an environment.
-
-| Secret | Value |
-|---|---|
-| `DOCKERHUB_USERNAME` | `burey8` |
-| `DOCKERHUB_TOKEN` | Docker Hub access token with Read & Write |
-| `VM_HOST` | bare public IP, no `http://` or trailing slash |
-| `VM_USER` | `azureuser` |
-| `VM_SSH_KEY` | the **entire** private key, including the BEGIN/END lines |
-
-Docker Hub token: Account settings → Security → New access token → Read & Write.
-
-> `VM_HOST` changes every time the VM is recreated. Update it before deploying.
-
-### 7.7 Deploy
-
-Push any code change to `main`, or run **Actions → Build, Push, and Deploy → Run
-workflow**. A successful run has four green jobs/steps:
-
-- Backend smoke tests
-- Build and push images
-- Deploy to VM
-- Verify public health endpoint
-
-### 7.8 Verify
-
-On the VM:
-
-```bash
-cd ~/formflow
-grep IMAGE_TAG .env
-cat release.txt
-docker compose -f docker-compose.prod.yml ps
-curl -s http://localhost/api/health
-```
-
-From the laptop:
-
-```bash
-curl -s http://<vm-public-ip>/api/health
-```
-
-Then open `http://<vm-public-ip>/` and complete a form submission end to end.
-
-If the local health check works but the public URL does not, port 80 is not open in
-the NSG.
-
----
-
-## 8. Rollback
-
-Production references an immutable tag, so a rollback is a tag change plus a pull.
+Rollback is a tag change plus a pull — never a rebuild:
 
 ```bash
 ssh -i <key> azureuser@<vm-public-ip>
 cd ~/formflow
 
-# 1. See what is running now
-grep IMAGE_TAG .env
-docker compose -f docker-compose.prod.yml ps
-
-# 2. Point at the previous known-good tag
-sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=sha-<previous-tag>/' .env
-
-# 3. Pull that exact image and recreate the stack
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d
-
-# 4. Verify
-docker compose -f docker-compose.prod.yml ps          # image tags must match
-curl -s http://localhost/api/health
-
-# 5. Roll forward again
-sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=sha-<current-tag>/' .env
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d
+grep IMAGE_TAG .env                                  # confirm the current tag
+sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=sha-<previous>/' .env
+docker compose -f docker-compose.prod.yml pull       # fetch the exact old image
+docker compose -f docker-compose.prod.yml up -d      # recreate only what changed
+curl -s http://localhost/api/health                  # must return 200
+docker compose -f docker-compose.prod.yml ps         # image tags must match
 ```
 
-Finally, update `release.txt` to describe the tag that is actually running, and
-check `http://<vm-public-ip>/api/health` from the public internet.
-
-**CI alternative:** re-run an older successful workflow run. It rebuilds that commit
-and deploys `sha-<that-commit>` through the normal path.
-
-A real rollback drill was executed on 2026-12-09 (`sha-9d61853` → `sha-317103f` →
-`sha-9d61853`, including image-ID comparison); the captured output is in
-[`docs/evidence/rollback-drill.txt`](docs/evidence/rollback-drill.txt).
+The full procedure, including roll-forward and the CI alternative (re-run an older
+successful workflow), is in [DEPLOYMENT.md §8](DEPLOYMENT.md#8-rollback).
 
 ---
 
-## 9. Teardown and rebuild checklist
-
-> Deleting the resource group deletes the VM, its disk, and the PostgreSQL data.
-> Take a backup first if the data matters.
-
-Back up the database:
+## Run locally
 
 ```bash
-cd ~/formflow
-docker compose -f docker-compose.prod.yml exec -T db \
-  pg_dump -U formflow formflow > backup-$(date +%F).sql
+git clone https://github.com/Burey-b/formflow.git
+cd formflow
+cp .env.example .env          # set SECRET_KEY, POSTGRES_PASSWORD, IMAGE_TAG=sha-localdev
+docker compose up -d --build
+curl -s http://localhost/api/health
 ```
 
-Copy `backup-*.sql` somewhere safe, then delete everything:
+Expected:
+
+```json
+{"database":"connected","service":"formflow-backend","status":"ok"}
+```
+
+Then open <http://localhost/>, register, create a form, publish it, and submit through the
+generated `/f/<slug>` link.
+
+Backend tests:
+
+```bash
+cd backend
+pytest -q        # 1 passed
+```
+
+> **Never put `$` in `SECRET_KEY`.** Compose interpolates `.env` values and will truncate
+> the key (Incident 7). Generate one with `openssl rand -hex 32`.
+
+More detail: [DEPLOYMENT.md §4–5](DEPLOYMENT.md#4-run-locally-with-docker).
+
+---
+
+## Security notes
+
+- **Only port 80 is public.** Backend 5000 and PostgreSQL 5432 are never published to the host.
+- **SSH is key-only, but port 22 is open to `Internet`** because GitHub-hosted runners need
+  it. A hardened production setup would use Azure Bastion, Just-in-Time access, or a
+  self-hosted runner with a restricted NSG. This is the documented divergence from the
+  worksheet (Incident 6).
+- **Secrets never enter Git or images.** `.env` is gitignored; GitHub Actions holds the
+  Docker Hub token and SSH key at rest.
+- **The backend runs as a non-root user** (`appuser`) inside its container.
+- **Passwords are hashed** with Werkzeug; auth uses signed bearer tokens (`itsdangerous`).
+- **The app is HTTP, not HTTPS**, because only port 80 is exposed and no domain/certificate
+  was provisioned. TLS would be the next step (Caddy or Let's Encrypt).
+- **Tokens are stored in `localStorage`** on the client — acceptable for this project, but a
+  hardened app would use http-only cookies with CSRF protection.
+
+---
+
+## Reproduce / rebuild / teardown
+
+The complete step-by-step rebuild manual is **[DEPLOYMENT.md](DEPLOYMENT.md)**:
+
+- §7 — create the VM, open ports, install Docker, configure `.env`, set GitHub secrets, deploy
+- §8 — tested rollback and roll-forward
+- §9 — teardown and rebuild checklist
+- §10 — day-2 operations
+- §11 — troubleshooting table (every incident in the report maps to a row)
+
+Teardown (stops billing, preserves the repo and images):
 
 ```bash
 az group delete --name rg-formflow --yes --no-wait
 ```
 
-What you must recreate later:
-
-- [ ] Resource group, VM, NSG rules (80 → Internet, 22 → Internet or admin IP)
-- [ ] SSH key (or reuse the saved `.pem`)
-- [ ] Docker + `docker` group on the VM
-- [ ] `~/formflow/docker-compose.prod.yml`
-- [ ] `~/formflow/.env` with new `POSTGRES_PASSWORD` and `SECRET_KEY`
-- [ ] `VM_HOST` secret updated to the new public IP
-- [ ] `IMAGE_TAG` matching a tag that exists on Docker Hub
-- [ ] Restore data with `psql` if a backup exists
-
-Then repeat [7.2](#72-create-the-vm) onward. The images and the GitHub repository
-survive; only the VM is ephemeral.
-
 ---
 
-## 10. Operations
+## Repository layout
 
-```bash
-cd ~/formflow
-
-docker compose -f docker-compose.prod.yml ps                 # status
-docker compose -f docker-compose.prod.yml logs -f backend    # logs
-docker compose -f docker-compose.prod.yml restart backend    # restart one tier
-docker compose -f docker-compose.prod.yml pull               # fetch pinned tag
-docker compose -f docker-compose.prod.yml up -d              # apply
-docker compose -f docker-compose.prod.yml images             # image IDs
 ```
-
-Health endpoint:
-
-```bash
-curl -s http://localhost/api/health
-curl -s http://<vm-public-ip>/api/health
-```
-
-Disk cleanup (old image tags accumulate after deploys):
-
-```bash
-docker image prune -f
-docker system df
+backend/          Flask API, models, routes, tests, Dockerfile
+frontend/         React + Vite + Tailwind, nginx.conf, Dockerfile
+deploy/           production compose file, VM env template, release record
+docs/             worksheet, incident report, evidence, screenshots
+.github/          GitHub Actions workflow
+docker-compose.yml
+.env.example
+DEPLOYMENT.md     full operations and rebuild manual
 ```
 
 ---
 
-## 11. Troubleshooting
+## API reference
 
-| Symptom | Cause | Fix |
-|---|---|---|
-| CI: `dial tcp <ip>:22: i/o timeout` | NSG blocks 22 for the runner, wrong IP, or VM stopped | Allow 22 from Internet (or use a self-hosted runner), check `VM_HOST`, start the VM |
-| CI: `Permission denied (publickey)` | Wrong key, wrong user, or malformed secret | Paste the full private key into `VM_SSH_KEY`, set `VM_USER=azureuser` |
-| CI: `Username and password required` at Docker login | `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` missing or stored as environment secrets | Add them as **repository** secrets |
-| CI: `unauthorized: incorrect username or password` | Expired/read-only Docker Hub token | Create a new Read & Write token |
-| VM: `pull access denied for yourdockerhubusername` | `.env` still has template values | Set the real username and an existing tag; run `docker compose config \| grep image` |
-| VM: `permission denied ... /var/run/docker.sock` | User not in `docker` group in this shell | `sudo usermod -aG docker $USER`, then log out/in |
-| Backend restarts: `password authentication failed for user ...` | Volume initialized with different Postgres credentials | Keep credentials stable or `docker compose down -v` and recreate |
-| Compose: `The "xT4" variable is not set` | `$` inside `.env` value | Regenerate with `openssl rand -hex 32`; avoid `$` or escape as `$$` |
-| Frontend container never starts | It waits for `backend: service_healthy` | Fix the backend first: `docker compose logs backend` |
-| Public URL fails, `localhost/api/health` works | Port 80 not open in the NSG | `az vm open-port ... --port 80` |
-| 500 when editing a form's fields | Old bug: deleting fields that submissions reference | Fixed: the API returns 409; delete submissions first or create a new form |
-| `frontend` tag missing on Docker Hub | Build job never ran or failed | Check Actions logs; tags are `sha-<7-char commit>` |
-
-Quick triage order:
-
-1. `ssh` works? → 2. `docker ps` works without sudo? → 3. images exist on Hub?
-→ 4. `docker compose config` resolves the right tags? → 5. `curl localhost/api/health`
-→ 6. public `curl` → 7. CI secrets.
-
----
-
-## 12. Security notes
-
-- **Only port 80 is public.** Backend 5000 and PostgreSQL 5432 are never published
-  to the host; they communicate on the private Compose network.
-- **SSH is key-only, but port 22 is open to `Internet`.** This is required because
-  GitHub-hosted runners use changing IP addresses. Trade-offs: no password auth,
-  a non-default admin username, and the VM is deleted when not in use. A production
-  setup should use Azure Bastion, Just-in-Time access, or a self-hosted runner with
-  a restricted NSG. This deviation from the Phase 0 worksheet is documented in
-  `docs/incident-report.md`.
-- **Secrets never enter Git or images.** `.env` is gitignored; only `.env.example`
-  is committed. GitHub Actions secrets hold the Docker Hub token and SSH key at rest.
-- **Containers run as non-root where possible** — the backend image creates and
-  switches to `appuser`.
-- **Passwords are hashed** with Werkzeug; auth uses signed bearer tokens
-  (`itsdangerous`), not stored sessions.
-- **The app is HTTP, not HTTPS.** The capstone exposes port 80 only; adding TLS
-  would require a domain name and a certificate (e.g. Caddy or Let's Encrypt).
-- **Tokens live in `localStorage`** on the client. Acceptable for this project;
-  a hardened app would consider http-only cookies plus CSRF protection.
-
----
-
-## 13. Evidence
-
-| Evidence | Location |
-|---|---|
-| Successful CI/CD run (tests → build → deploy → public health) | [GitHub Actions run 48308405625](https://github.com/Burey-b/formflow/actions/runs/48308405625) |
-| CI job/step summary | [`docs/evidence/ci-run.txt`](docs/evidence/ci-run.txt) |
-| Immutable image tags | [backend](https://hub.docker.com/r/burey8/formflow-backend/tags) · [frontend](https://hub.docker.com/r/burey8/formflow-frontend/tags) |
-| Registry tag snapshot | [`docs/evidence/dockerhub-tags.txt`](docs/evidence/dockerhub-tags.txt) |
-| Running containers, ports, release record | [`docs/evidence/deployed-state.txt`](docs/evidence/deployed-state.txt) |
-| Public health + root page | [`docs/evidence/public-health.txt`](docs/evidence/public-health.txt) |
-| Production end-to-end smoke test | [`docs/evidence/production-smoke.txt`](docs/evidence/production-smoke.txt) |
-| Release record written by CI | `~/formflow/release.txt` on the VM (snapshot in `deploy/release.txt`) |
-| Tested rollback output | [`docs/evidence/rollback-drill.txt`](docs/evidence/rollback-drill.txt) |
-| Incident log with root causes and prevention | [`docs/incident-report.md`](docs/incident-report.md) |
-| Browser screenshots | [`docs/screenshots/`](docs/screenshots/) |
-
-Capture a fresh evidence bundle:
-
-```bash
-curl -s http://<vm-public-ip>/api/health | tee docs/evidence/health.txt
-ssh -i <key> azureuser@<vm-public-ip> \
-  'cd ~/formflow && cat release.txt && docker compose -f docker-compose.prod.yml ps' \
-  | tee docs/evidence/deployed-state.txt
-```
-
----
-
-## 14. API reference
-
-All authenticated routes expect `Authorization: Bearer <token>`.
-Errors are JSON: `{"error": "..."}`.
+All authenticated routes expect `Authorization: Bearer <token>`. Errors are JSON:
+`{"error": "..."}`.
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
@@ -655,7 +424,7 @@ Errors are JSON: `{"error": "..."}`.
 
 ---
 
-## 15. Stack
+## Stack
 
 | Layer | Technology |
 |---|---|
