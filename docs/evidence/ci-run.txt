@@ -1,0 +1,29 @@
+run: https://github.com/Burey-b/formflow/actions/runs/48308405625
+head_sha: 9d6185338818d665385081da262396bb80e6e8f8
+job: Backend smoke tests | success
+   Set up job: success
+   Checkout: success
+   Set up Python: success
+   Install dependencies: success
+   Run pytest: success
+   Post Set up Python: success
+   Post Checkout: success
+   Complete job: success
+job: Build and push images | success
+   Set up job: success
+   Checkout: success
+   Set short SHA tag: success
+   Log in to Docker Hub: success
+   Build and push backend: success
+   Build and push frontend: success
+   Post Build and push frontend: success
+   Post Build and push backend: success
+   Post Log in to Docker Hub: success
+   Post Checkout: success
+   Complete job: success
+job: Deploy to VM | success
+   Set up job: success
+   Set short SHA tag: success
+   Deploy over SSH: success
+   Verify public health endpoint: success
+   Complete job: success

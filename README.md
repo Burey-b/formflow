@@ -5,7 +5,7 @@ and PostgreSQL. It is containerized with Docker Compose, shipped through Docker 
 with immutable commit tags, and deployed to an Azure Ubuntu VM by GitHub Actions
 over SSH.
 
-**Live URL:** `http://<vm-public-ip>/` (get it with `curl -s https://ifconfig.me` on the VM)
+**Live URL:** `http://<vm-public-ip>/` (Azure portal → VM → Public IP, `az vm show -d ... --query publicIps`, or `curl -s https://ifconfig.me` from the VM)
 **Health check:** `http://<vm-public-ip>/api/health`
 **Public form example:** `http://<vm-public-ip>/f/<slug>`
 **CI/CD:** [Build, Push, and Deploy](https://github.com/Burey-b/formflow/actions)

@@ -1,7 +1,7 @@
-deployed_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-commit_sha=4f6f8da
-image_tag=sha-4f6f8da
-frontend_image=burey8/formflow-frontend:sha-4f6f8da
-backend_image=burey8/formflow-backend:sha-4f6f8da
-deployed_by=
-workflow_run=manual
+deployed_at=2026-12-09T13:06:22Z
+commit_sha=9d6185338818d665385081da262396bb80e6e8f8
+image_tag=sha-9d61853
+frontend_image=burey8/formflow-frontend:sha-9d61853
+backend_image=burey8/formflow-backend:sha-9d61853
+deployed_by=github-actions
+workflow_run=https://github.com/Burey-b/formflow/actions/runs/48308405625

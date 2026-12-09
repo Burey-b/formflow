@@ -1,0 +1,23 @@
+captured_at=2026-12-09T13:08:58Z
+public_ip=172.171.240.102
+--- release.txt ---
+deployed_at=2026-12-09T13:06:22Z
+commit_sha=9d6185338818d665385081da262396bb80e6e8f8
+image_tag=sha-9d61853
+frontend_image=burey8/formflow-frontend:sha-9d61853
+backend_image=burey8/formflow-backend:sha-9d61853
+deployed_by=github-actions
+workflow_run=https://github.com/Burey-b/formflow/actions/runs/48308405625
+--- compose ps ---
+NAME                  IMAGE                                  COMMAND                  SERVICE    CREATED          STATUS                    PORTS
+formflow-backend-1    burey8/formflow-backend:sha-9d61853    "gunicorn --bind 0.0…"   backend    39 seconds ago   Up 37 seconds (healthy)   5000/tcp
+formflow-db-1         postgres:16-alpine                     "docker-entrypoint.s…"   db         26 minutes ago   Up 26 minutes (healthy)   5432/tcp
+formflow-frontend-1   burey8/formflow-frontend:sha-9d61853   "/docker-entrypoint.…"   frontend   38 seconds ago   Up 26 seconds             0.0.0.0:80->80/tcp, [::]:80->80/tcp
+--- health ---
+{"database":"connected","service":"formflow-backend","status":"ok"}
+
+--- listening ports ---
+LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=575,fd=3))            
+LISTEN 0      4096         0.0.0.0:80        0.0.0.0:*    users:(("docker-proxy",pid=19878,fd=8))  
+LISTEN 0      128             [::]:22           [::]:*    users:(("sshd",pid=575,fd=4))            
+LISTEN 0      4096            [::]:80           [::]:*    users:(("docker-proxy",pid=19884,fd=8))  

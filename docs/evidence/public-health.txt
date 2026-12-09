@@ -1,0 +1,5 @@
+captured_at=2026-12-09T13:08:59Z
+url=http://172.171.240.102/api/health
+http_code=200
+body={"database":"connected","service":"formflow-backend","status":"ok"}
+root_http_code=200
