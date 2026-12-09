@@ -1,7 +1,7 @@
 deployed_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 commit_sha=4f6f8da
 image_tag=sha-4f6f8da
-frontend_image=burey8>/formflow-frontend:sha-4f6f8da
+frontend_image=burey8/formflow-frontend:sha-4f6f8da
 backend_image=burey8/formflow-backend:sha-4f6f8da
 deployed_by=
 workflow_run=manual

@@ -9,9 +9,6 @@ concurrency:
   group: formflow-production
   cancel-in-progress: false
 
-env:
-  IMAGE_TAG: sha-${{ github.sha }}
-
 jobs:
   build-and-push:
     name: Build and push images
